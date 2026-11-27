@@ -92,15 +92,15 @@ def get_dashboard_stats():
         ).fetchone()['count']
 
         total_revenue_today = conn.execute(
-            'SELECT COALESCE(SUM(oi.quantity * (oi.unit_price + 0)), 0) AS revenue FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE DATE(o.created_at) = ? AND o.status = ?',
+            'SELECT COALESCE(SUM(oi.quantity * CAST(oi.unit_price AS NUMERIC)), 0) AS revenue FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE DATE(o.created_at) = ? AND o.status = ?',
             (today_string, 'delivered'),
         ).fetchone()['revenue']
         total_revenue_month = conn.execute(
-            'SELECT COALESCE(SUM(oi.quantity * (oi.unit_price + 0)), 0) AS revenue FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE DATE(o.created_at) >= ? AND o.status = ?',
+            'SELECT COALESCE(SUM(oi.quantity * CAST(oi.unit_price AS NUMERIC)), 0) AS revenue FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE DATE(o.created_at) >= ? AND o.status = ?',
             (month_string, 'delivered'),
         ).fetchone()['revenue']
         total_revenue_all_time = conn.execute(
-            'SELECT COALESCE(SUM(oi.quantity * (oi.unit_price + 0)), 0) AS revenue FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE o.status = ?',
+            'SELECT COALESCE(SUM(oi.quantity * CAST(oi.unit_price AS NUMERIC)), 0) AS revenue FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE o.status = ?',
             ('delivered',),
         ).fetchone()['revenue']
 
@@ -115,7 +115,7 @@ def get_dashboard_stats():
         ).fetchone()['count']
 
         revenue_rows = conn.execute(
-            'SELECT DATE(o.created_at) AS date, COALESCE(SUM(oi.quantity * (oi.unit_price + 0)), 0) AS revenue FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE DATE(o.created_at) >= ? AND o.status = ? GROUP BY DATE(o.created_at) ORDER BY DATE(o.created_at)',
+            'SELECT DATE(o.created_at) AS date, COALESCE(SUM(oi.quantity * CAST(oi.unit_price AS NUMERIC)), 0) AS revenue FROM order_items oi JOIN orders o ON oi.order_id = o.id WHERE DATE(o.created_at) >= ? AND o.status = ? GROUP BY DATE(o.created_at) ORDER BY DATE(o.created_at)',
             (month_30_string, 'delivered'),
         ).fetchall()
         daily_revenue_last_30_days = _build_date_series(revenue_rows, 30)
@@ -148,7 +148,7 @@ def get_dashboard_stats():
                 'sales': _to_decimal(row['sales']),
             }
             for row in conn.execute(
-                'SELECT COALESCE(c.name, ?) AS category, COALESCE(SUM(oi.quantity * (oi.unit_price + 0)), 0) AS sales FROM order_items oi JOIN products p ON oi.product_id = p.id LEFT JOIN categories c ON p.category_id = c.id GROUP BY category ORDER BY sales DESC',
+                'SELECT COALESCE(c.name, ?) AS category, COALESCE(SUM(oi.quantity * CAST(oi.unit_price AS NUMERIC)), 0) AS sales FROM order_items oi JOIN products p ON oi.product_id = p.id LEFT JOIN categories c ON p.category_id = c.id GROUP BY category ORDER BY sales DESC',
                 ('Uncategorized',),
             ).fetchall()
         ]
@@ -174,7 +174,7 @@ def get_dashboard_stats():
                 'date': row['created_at'],
             }
             for row in conn.execute(
-                "SELECT o.id, c.full_name AS customer_name, o.status AS status, o.created_at, COALESCE(SUM(oi.quantity * (oi.unit_price + 0)), 0) AS total FROM orders o LEFT JOIN customers c ON o.customer_id = c.id LEFT JOIN order_items oi ON oi.order_id = o.id WHERE o.status IN ('pending', 'on_the_way') GROUP BY o.id, c.full_name, o.status, o.created_at ORDER BY o.created_at DESC LIMIT 10",
+                "SELECT o.id, c.full_name AS customer_name, o.status AS status, o.created_at, COALESCE(SUM(oi.quantity * CAST(oi.unit_price AS NUMERIC)), 0) AS total FROM orders o LEFT JOIN customers c ON o.customer_id = c.id LEFT JOIN order_items oi ON oi.order_id = o.id WHERE o.status IN ('pending', 'on_the_way') GROUP BY o.id, c.full_name, o.status, o.created_at ORDER BY o.created_at DESC LIMIT 10",
             ).fetchall()
         ]
 
@@ -236,7 +236,14 @@ def get_dashboard_stats():
 def admin_dashboard_stats_api():
     if not is_admin():
         return jsonify({'error': 'Unauthorized access'}), 401
-    return jsonify(get_dashboard_stats())
+    try:
+        return jsonify(get_dashboard_stats())
+    except Exception as error:
+        current_app.logger.error(
+            'Dashboard stats API failed (exception type: %s)',
+            type(error).__name__,
+        )
+        raise
 
 
 @admin_dashboard_bp.route('/admin/api/orders')

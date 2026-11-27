@@ -547,6 +547,36 @@ class AdminPanelTests(unittest.TestCase):
         self.assertIn('category_wise_sales', data)
         self.assertIn('recent_orders', data)
 
+    def test_admin_dashboard_stats_api_aggregates_string_unit_prices(self):
+        conn = sqlite3.connect(self.temp_db_path)
+        conn.execute(
+            'INSERT INTO customers (full_name, email, phone, address, created_at) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)',
+            ('Ali', 'ali@example.com', '03001234567', 'Main Street'),
+        )
+        conn.execute('INSERT INTO categories (name, slug) VALUES (?, ?)', ('Audio', 'audio'))
+        conn.execute(
+            'INSERT INTO products (name, price, currency, image, category_id, description, quantity) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            ('Speaker', '1250.50', 'PKR', '', 1, 'Portable speaker', 2),
+        )
+        conn.execute(
+            'INSERT INTO orders (customer_id, total, status, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)',
+            (1, '2501.00', 'delivered'),
+        )
+        conn.execute(
+            'INSERT INTO order_items (order_id, product_id, quantity, unit_price, item_total) VALUES (?, ?, ?, ?, ?)',
+            (1, 1, 2, '1250.50', '2501.00'),
+        )
+        conn.commit()
+        conn.close()
+
+        self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD}, follow_redirects=True)
+        response = self.client.get('/admin/api/dashboard-stats')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertAlmostEqual(data['total_revenue']['all_time'], 2501.00)
+        self.assertAlmostEqual(data['category_wise_sales'][0]['sales'], 2501.00)
+
     def test_recent_orders_dashboard_excludes_delivered_orders(self):
         conn = sqlite3.connect(self.temp_db_path)
         conn.execute('INSERT INTO customers (full_name, email, phone, address, created_at) VALUES (?, ?, ?, ?, ?)',
