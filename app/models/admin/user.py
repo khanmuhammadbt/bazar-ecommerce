@@ -46,7 +46,7 @@ def _create_indexes(conn):
 
 
 def _migrate_legacy_order_statuses(conn):
-    if DB_TYPE == 'mysql':
+    if DB_TYPE in ('mysql', 'postgres', 'postgresql'):
         return
 
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -141,8 +141,104 @@ def _migrate_legacy_order_statuses(conn):
     conn.commit()
 
 
+def _init_postgres_admin_db(conn):
+    existing_tables = {
+        row['table_name']
+        for row in conn.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()"
+        ).fetchall()
+    }
+    required_tables = {
+        'admin_users', 'pages', 'categories', 'homepage_hero', 'homepage_hero_slides',
+        'homepage_trust_badges', 'settings', 'homepage_filters', 'products', 'offers',
+        'customers', 'orders', 'order_items', 'reviews', 'admin_login_attempts',
+    }
+    missing_tables = required_tables - existing_tables
+    if missing_tables:
+        missing_names = ', '.join(sorted(missing_tables))
+        raise RuntimeError(
+            f'PostgreSQL schema is incomplete ({missing_names}); run scripts/init_postgres.py first.'
+        )
+
+    admin_password = ADMIN_PASSWORD
+    if not admin_password:
+        raise RuntimeError('ADMIN_PASSWORD must be set in the environment (.env) before starting the app.')
+
+    conn.execute(
+        'INSERT INTO pages (slug, content) VALUES (?, ?) ON CONFLICT (slug) DO NOTHING',
+        ('about', ''),
+    )
+    conn.execute(
+        'INSERT INTO pages (slug, content) VALUES (?, ?) ON CONFLICT (slug) DO NOTHING',
+        ('contact', ''),
+    )
+    conn.execute(
+        'INSERT INTO admin_users (username, password) VALUES (?, ?) ON CONFLICT (username) DO NOTHING',
+        ('admin', generate_password_hash(admin_password)),
+    )
+    conn.execute(
+        'INSERT INTO homepage_hero (id, eyebrow, headline, description, image) VALUES (?, ?, ?, ?, ?) '
+        'ON CONFLICT (id) DO NOTHING',
+        (1, '', '', '', ''),
+    )
+    conn.execute(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING',
+        ('delivery_charge', '250'),
+    )
+
+    badges = [
+        (1, 'Free Shipping', 'On all orders over PKR 99000', '🚚'),
+        (2, '24/7 Support', 'We are here to help', '🛠️'),
+        (3, 'Secure Payment', '100% protected', '🔒'),
+        (4, 'Easy Returns', '30-day policy', '↩️'),
+    ]
+    for badge in badges:
+        conn.execute(
+            'INSERT INTO homepage_trust_badges (id, title, description, icon) VALUES (?, ?, ?, ?) '
+            'ON CONFLICT (id) DO NOTHING',
+            badge,
+        )
+
+    filter_count = conn.execute('SELECT COUNT(*) AS count FROM homepage_filters').fetchone()['count']
+    if not filter_count:
+        default_filters = [
+            ('category', 'Phones', 'Phones', 1),
+            ('category', 'Laptops', 'Laptops', 2),
+            ('category', 'Accessories', 'Accessories', 3),
+            ('price', 'Under PKR 1,000', 'under-1000', 1),
+            ('price', 'PKR 1,000 - 5,000', '1000-5000', 2),
+            ('price', 'Above PKR 5,000', 'above-5000', 3),
+        ]
+        for item in default_filters:
+            conn.execute(
+                'INSERT INTO homepage_filters (filter_type, label, value, sort_order) VALUES (?, ?, ?, ?)',
+                item,
+            )
+
+    for statement in (
+        'CREATE INDEX IF NOT EXISTS idx_products_name ON products (name)',
+        'CREATE INDEX IF NOT EXISTS idx_products_category_id ON products (category_id)',
+        'CREATE INDEX IF NOT EXISTS idx_categories_name ON categories (name)',
+        'CREATE INDEX IF NOT EXISTS idx_categories_slug ON categories (slug)',
+        'CREATE INDEX IF NOT EXISTS idx_offers_code ON offers (code)',
+        'CREATE INDEX IF NOT EXISTS idx_customers_email ON customers (email)',
+        'CREATE INDEX IF NOT EXISTS idx_orders_customer_id ON orders (customer_id)',
+        'CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items (order_id)',
+        'CREATE INDEX IF NOT EXISTS idx_order_items_product_id ON order_items (product_id)',
+        'CREATE INDEX IF NOT EXISTS idx_pages_slug ON pages (slug)',
+        'CREATE INDEX IF NOT EXISTS idx_admin_login_attempts_login_key ON admin_login_attempts (login_key)',
+    ):
+        conn.execute(statement)
+
+    conn.commit()
+
+
 def init_admin_db():
     with closing(get_connection()) as conn:
+        if DB_TYPE in ('postgres', 'postgresql'):
+            _init_postgres_admin_db(conn)
+            return
+
         if DB_TYPE == 'mysql':
             existing_tables = {
                 row['TABLE_NAME']

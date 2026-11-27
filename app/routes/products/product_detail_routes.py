@@ -1,7 +1,9 @@
 ﻿import sqlite3
+import hashlib
+import io
 from contextlib import closing
 
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 
 from app.models.admin import get_homepage_filters
 from app.models.analytics import record_product_view
@@ -11,9 +13,11 @@ from app.models.catalog import (
     get_all_products,
     get_or_create_category,
     get_product,
+    get_product_image,
     get_reviews_for_product,
     parse_price_value,
-    save_image_file_for_product,
+    prepare_product_image_upload,
+    save_prepared_product_image,
     save_product_review,
 )
 from app.models.order import initialize_cart, is_admin, is_ajax_request
@@ -84,6 +88,26 @@ def product_details(product_id, product_slug=None):
     )
 
 
+@product_detail_bp.route('/product-images/<int:image_id>')
+def product_image(image_id):
+    image = get_product_image(image_id)
+    if image is None:
+        abort(404)
+
+    image_data = bytes(image['data'])
+    response = send_file(
+        io.BytesIO(image_data),
+        mimetype=image['mime_type'],
+        as_attachment=False,
+        download_name=image['filename'],
+        conditional=True,
+        etag=hashlib.sha256(image_data).hexdigest(),
+        max_age=86400,
+    )
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
 @product_detail_bp.route('/product/<int:product_id>/review', methods=['POST'])
 def product_review(product_id):
     initialize_cart()
@@ -132,34 +156,29 @@ def admin_create_product():
         flash('Product name, price, and category are required.', 'error')
         return redirect(url_for('admin_dashboard_bp.admin_dashboard'))
 
-    quantity_value = max(0, int(quantity) if quantity.isdigit() else 1)
+    try:
+        prepared_images = [
+            prepare_product_image_upload(image_file)
+            for image_file in image_files
+            if image_file and image_file.filename
+        ]
+    except ValueError as exc:
+        flash(str(exc), 'error')
+        return redirect(url_for('admin_dashboard_bp.admin_dashboard', _anchor='add-product-section'))
 
-    product_id = None
+    quantity_value = max(0, int(quantity) if quantity.isdigit() else 1)
+    image_url = ','.join(coerce_image_urls(image_url))
+
     with closing(get_connection()) as conn:
         category_id = get_or_create_category(category, conn)
         cursor = conn.execute(
             'INSERT INTO products (name, price, currency, image, category_id, description, quantity, sale_percent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
             (name, price, currency, image_url, category_id, description, quantity_value, sale_percent_value),
         )
-        conn.commit()
         product_id = cursor.lastrowid
-
-    uploaded_urls = []
-    for image_index, image_file in enumerate(image_files or []):
-        if image_file and image_file.filename:
-            uploaded_urls.append(save_image_file_for_product(image_file, product_id, image_index=image_index))
-
-    if uploaded_urls:
-        combined_urls = coerce_image_urls(image_url) + uploaded_urls
-        image_url = ','.join(combined_urls)
-        with closing(get_connection()) as conn:
-            conn.execute('UPDATE products SET image = ? WHERE id = ?', (image_url, product_id))
-            conn.commit()
-    elif image_url:
-        image_url = ','.join(coerce_image_urls(image_url))
-        with closing(get_connection()) as conn:
-            conn.execute('UPDATE products SET image = ? WHERE id = ?', (image_url, product_id))
-            conn.commit()
+        for image_data in prepared_images:
+            save_prepared_product_image(image_data, product_id, conn)
+        conn.commit()
 
     if category:
         existing_filters = {item['value'] for item in get_homepage_filters('category')}
@@ -202,12 +221,22 @@ def admin_update_product(product_id):
     except (TypeError, ValueError):
         sale_percent_value = 0
 
-    image_urls = coerce_image_urls(image_url)
-    for image_index, image_file in enumerate(image_files or []):
-        if image_file and image_file.filename:
-            image_urls.append(save_image_file_for_product(image_file, product_id, image_index=image_index))
-    if image_urls:
-        image_url = ','.join(image_urls)
+    try:
+        prepared_images = [
+            prepare_product_image_upload(image_file)
+            for image_file in image_files
+            if image_file and image_file.filename
+        ]
+    except ValueError as exc:
+        flash(str(exc), 'error')
+        return redirect(url_for('admin_dashboard_bp.admin_dashboard'))
+
+    image_urls = [
+        image
+        for image in coerce_image_urls(image_url)
+        if not image.startswith('/product-images/')
+    ]
+    image_url = ','.join(image_urls)
 
     quantity_value = max(0, int(quantity) if quantity.isdigit() else product.get('quantity', 1))
 
@@ -217,6 +246,8 @@ def admin_update_product(product_id):
             'UPDATE products SET name = ?, price = ?, currency = ?, image = ?, category_id = ?, description = ?, quantity = ?, sale_percent = ? WHERE id = ?',
             (name, price, currency, image_url, category_id, description, quantity_value, sale_percent_value, product_id),
         )
+        for image_data in prepared_images:
+            save_prepared_product_image(image_data, product_id, conn)
         conn.commit()
 
     if category:

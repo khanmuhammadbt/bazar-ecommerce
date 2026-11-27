@@ -1,5 +1,6 @@
 ﻿import hashlib
 import os
+import secrets
 from datetime import timedelta
 from pathlib import Path
 
@@ -20,10 +21,87 @@ except ImportError:  # pragma: no cover - optional dependency, fallback for loca
         return True
 
 
-load_dotenv()
-
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def ensure_env_defaults(env_path=None):
+    env_path = Path(env_path) if env_path else PROJECT_ROOT / '.env'
+    existing_values = {}
+
+    if env_path.exists():
+        for raw_line in env_path.read_text(encoding='utf-8-sig').splitlines():
+            line = raw_line.strip()
+            if line and not line.startswith('#') and '=' in line:
+                key, value = line.split('=', 1)
+                existing_values[key.strip()] = value.strip().strip('"').strip("'")
+
+    defaults = {
+        'SECRET_KEY': os.environ.get('SECRET_KEY') or secrets.token_urlsafe(48),
+        'ADMIN_PASSWORD': os.environ.get('ADMIN_PASSWORD') or secrets.token_urlsafe(24),
+        'LOGIN_MAX_ATTEMPTS': '5',
+        'LOGIN_LOCKOUT_MINUTES': '15',
+        'DB_TYPE': os.environ.get('DB_TYPE') or (
+            'PostgreSQL'
+            if os.environ.get('DATABASE_URL') or os.environ.get('POSTGRES_URL')
+            else 'SQLite'
+        ),
+        'DATABASE_PATH': str(PROJECT_ROOT / 'shop.db'),
+        'MYSQL_HOST': 'localhost',
+        'MYSQL_PORT': '3306',
+        'MYSQL_USER': 'root',
+        'MYSQL_DB': 'ecommerce_db',
+        'MYSQL_CHARSET': 'utf8mb4',
+        'POSTGRES_HOST': 'localhost',
+        'POSTGRES_PORT': '5432',
+        'POSTGRES_USER': 'postgres',
+        'POSTGRES_PASSWORD': '',
+        'POSTGRES_DB': 'ecommerce_db',
+        'UPLOAD_FOLDER': str(PACKAGE_ROOT / 'static' / 'images' / 'uploads'),
+        'SESSION_LIFETIME_DAYS': '10',
+    }
+
+    missing = {
+        key: value
+        for key, value in defaults.items()
+        if not existing_values.get(key)
+    }
+
+    if missing:
+        env_path.parent.mkdir(parents=True, exist_ok=True)
+        lines = []
+        if env_path.exists():
+            lines = env_path.read_text(encoding='utf-8-sig').splitlines()
+
+        appended_keys = set()
+        for index, raw_line in enumerate(lines):
+            line = raw_line.strip()
+            if line and not line.startswith('#') and '=' in line:
+                key = line.split('=', 1)[0].strip()
+                if key in missing:
+                    lines[index] = f'{key}={missing[key]}'
+                    appended_keys.add(key)
+
+        absent_keys = [key for key in missing if key not in appended_keys]
+        if absent_keys:
+            if lines and lines[-1].strip():
+                lines.append('')
+            lines.append('# Automatically generated defaults')
+            for key in absent_keys:
+                lines.append(f'{key}={missing[key]}')
+
+        env_path.write_text('\n'.join(lines).rstrip() + '\n', encoding='utf-8')
+
+    for key, value in existing_values.items():
+        os.environ.setdefault(key, value)
+    for key, value in defaults.items():
+        os.environ.setdefault(key, value)
+
+    return missing
+
+
+load_dotenv()
+ensure_env_defaults()
 
 
 class Config:
@@ -38,8 +116,15 @@ class Config:
     LOGIN_MAX_ATTEMPTS = int(os.environ.get("LOGIN_MAX_ATTEMPTS") or "5")
     LOGIN_LOCKOUT_MINUTES = int(os.environ.get("LOGIN_LOCKOUT_MINUTES") or "15")
 
-    DB_TYPE = (os.environ.get("DB_TYPE") or "SQLite").lower()
+    DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
+    DB_TYPE = (os.environ.get("DB_TYPE") or ("PostgreSQL" if DATABASE_URL else "SQLite")).lower()
     DATABASE_PATH = os.environ.get("DATABASE_PATH") or str(PROJECT_ROOT / "shop.db")
+
+    POSTGRES_HOST = os.environ.get("POSTGRES_HOST") or "localhost"
+    POSTGRES_PORT = int(os.environ.get("POSTGRES_PORT") or "5432")
+    POSTGRES_USER = os.environ.get("POSTGRES_USER") or "postgres"
+    POSTGRES_PASSWORD = os.environ.get("POSTGRES_PASSWORD")
+    POSTGRES_DB = os.environ.get("POSTGRES_DB") or "ecommerce_db"
 
     MYSQL_HOST = os.environ.get("MYSQL_HOST") or "localhost"
     MYSQL_PORT = int(os.environ.get("MYSQL_PORT") or "3306")

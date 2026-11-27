@@ -5,11 +5,13 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from app import create_app
 from app.config import ADMIN_PASSWORD, Config
 from app.models import admin_models, catalog_models, order_models, shared_models
+from PIL import Image
 
 routes_module = shared_models
 TEST_ADMIN_PASSWORD = ADMIN_PASSWORD or os.environ.get('ADMIN_PASSWORD')
@@ -134,6 +136,83 @@ class AdminPanelTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn('/admin/dashboard', response.location)
         self.assertTrue(response.location.endswith('#add-product-section'))
+
+    def test_admin_product_image_is_stored_in_database_and_served_to_listings(self):
+        self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
+        image_buffer = io.BytesIO()
+        Image.new('RGB', (3, 2), color=(20, 40, 60)).save(image_buffer, format='PNG')
+        image_bytes = image_buffer.getvalue()
+        image_buffer.seek(0)
+
+        response = self.client.post('/admin/products', data={
+            'name': 'Database Image Product',
+            'price': '1500',
+            'currency': 'PKR',
+            'category': 'Electronics',
+            'description': 'A product image stored in PostgreSQL-compatible binary storage.',
+            'image_file': (image_buffer, 'database-product.png'),
+        }, content_type='multipart/form-data')
+        self.assertEqual(response.status_code, 302)
+
+        product = catalog_models.get_all_products()[0]
+        self.assertTrue(product['image'].startswith('/product-images/'))
+        self.assertNotIn('/static/images/uploads/', product['image'])
+        with closing(shared_models.get_connection()) as conn:
+            stored_image = conn.execute(
+                'SELECT filename, mime_type, file_size, data FROM product_images WHERE product_id = ?',
+                (product['id'],),
+            ).fetchone()
+        self.assertEqual(stored_image['filename'], 'database-product.png')
+        self.assertEqual(stored_image['mime_type'], 'image/png')
+        self.assertEqual(stored_image['file_size'], len(image_bytes))
+        self.assertEqual(bytes(stored_image['data']), image_bytes)
+
+        image_response = self.client.get(product['image'])
+        self.assertEqual(image_response.status_code, 200)
+        self.assertEqual(image_response.mimetype, 'image/png')
+        self.assertEqual(image_response.data, image_bytes)
+        self.assertEqual(image_response.headers['X-Content-Type-Options'], 'nosniff')
+        self.assertIn('max-age=86400', image_response.headers['Cache-Control'])
+
+        listing_response = self.client.get('/shop')
+        self.assertEqual(listing_response.status_code, 200)
+        self.assertIn(product['image'], listing_response.get_data(as_text=True))
+        detail_response = self.client.get(f"/product/{product['id']}")
+        self.assertEqual(detail_response.status_code, 200)
+        self.assertIn(product['image'], detail_response.get_data(as_text=True))
+
+    def test_admin_product_image_rejects_file_with_mismatched_content(self):
+        self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
+
+        response = self.client.post('/admin/products', data={
+            'name': 'Invalid Image Product',
+            'price': '1500',
+            'currency': 'PKR',
+            'category': 'Electronics',
+            'image_file': (io.BytesIO(b'not an image'), 'not-an-image.png'),
+        }, content_type='multipart/form-data', follow_redirects=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('not a valid supported image', response.get_data(as_text=True))
+        self.assertEqual(catalog_models.get_all_products(), [])
+
+    def test_admin_product_image_rejects_uploads_over_five_megabytes(self):
+        self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
+
+        response = self.client.post('/admin/products', data={
+            'name': 'Oversized Image Product',
+            'price': '1500',
+            'currency': 'PKR',
+            'category': 'Electronics',
+            'image_file': (
+                io.BytesIO(b'x' * (5 * 1024 * 1024 + 1)),
+                'oversized.png',
+            ),
+        }, content_type='multipart/form-data', follow_redirects=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('5 MB or smaller', response.get_data(as_text=True))
+        self.assertEqual(catalog_models.get_all_products(), [])
 
     def test_admin_can_delete_hero_slide(self):
         self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD}, follow_redirects=True)
@@ -698,8 +777,11 @@ class AdminPanelTests(unittest.TestCase):
 
     def test_uploaded_image_file_uses_product_id_and_deletes_when_product_removed(self):
         self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
-        image_bytes = io.BytesIO(b'Test image content')
-        image_bytes.name = 'product-photo.jpg'
+        image_buffer = io.BytesIO()
+        Image.new('RGB', (2, 2), color=(200, 30, 40)).save(image_buffer, format='JPEG')
+        image_bytes = image_buffer.getvalue()
+        image_buffer.seek(0)
+        image_buffer.name = 'product-photo.jpg'
 
         response = self.client.post(
             '/admin/products',
@@ -709,7 +791,7 @@ class AdminPanelTests(unittest.TestCase):
                 'currency': 'PKR',
                 'category': 'Gadgets',
                 'description': 'Product with image upload.',
-                'image_file': (image_bytes, image_bytes.name)
+                'image_file': (image_buffer, image_buffer.name)
             },
             content_type='multipart/form-data',
             follow_redirects=True
@@ -717,23 +799,26 @@ class AdminPanelTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         product = next(product for product in catalog_models.get_all_products() if product['name'] == 'Image Test Product')
         self.assertIsNotNone(product)
-        self.assertRegex(product['image'], r'/static/images/uploads/\d+\.jpg')
-
-        filename = product['image'].split('/static/', 1)[1].replace('/', os.sep)
-        filepath = os.path.join(self.app.static_folder, filename)
-        self.assertTrue(os.path.exists(filepath))
+        self.assertRegex(product['image'], r'/product-images/\d+')
+        image_response = self.client.get(product['image'])
+        self.assertEqual(image_response.status_code, 200)
+        self.assertEqual(image_response.data, image_bytes)
 
         delete_response = self.client.post(f'/admin/products/{product["id"]}/delete', follow_redirects=True)
         self.assertEqual(delete_response.status_code, 200)
-        self.assertFalse(os.path.exists(filepath))
         self.assertIsNone(catalog_models.get_product(product['id']))
+        self.assertEqual(self.client.get(product['image']).status_code, 404)
 
     def test_product_supports_multiple_uploaded_images(self):
         self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
 
-        first_image = io.BytesIO(b'First image content')
+        first_buffer = io.BytesIO()
+        Image.new('RGB', (2, 2), color=(20, 40, 60)).save(first_buffer, format='JPEG')
+        first_image = io.BytesIO(first_buffer.getvalue())
         first_image.name = 'front.jpg'
-        second_image = io.BytesIO(b'Second image content')
+        second_buffer = io.BytesIO()
+        Image.new('RGB', (2, 2), color=(60, 40, 20)).save(second_buffer, format='PNG')
+        second_image = io.BytesIO(second_buffer.getvalue())
         second_image.name = 'side.png'
 
         response = self.client.post(
@@ -756,8 +841,9 @@ class AdminPanelTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         product = next(product for product in catalog_models.get_all_products() if product['name'] == 'Multi Image Product')
         self.assertGreaterEqual(len(product['images']), 2)
-        self.assertTrue(all(url.startswith('/static/images/uploads/') for url in product['images']))
+        self.assertTrue(all(url.startswith('/product-images/') for url in product['images']))
         self.assertEqual(product['image'], product['images'][0])
+        self.assertTrue(all(self.client.get(image_url).status_code == 200 for image_url in product['images']))
 
     def test_admin_can_mark_order_delivered_and_delete_it(self):
         self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})

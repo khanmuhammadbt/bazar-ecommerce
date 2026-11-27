@@ -48,7 +48,7 @@
                 <label for="product-image">Image URL</label>
                 <input id="product-image" type="text" name="image" placeholder="Optional image URL">
                 <label for="product-upload">Upload Images</label>
-                <input id="product-upload" type="file" name="image_file" accept="image/*" class="admin-image-input" multiple>
+                <input id="product-upload" type="file" name="image_file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" class="admin-image-input" multiple>
                 <div class="image-preview-box"><span>No image selected</span></div>
                 <label for="product-description">Description</label>
                 <textarea id="product-description" name="description"></textarea>
@@ -123,7 +123,7 @@
                             </div>
                             <div class="form-row">
                                 <label for="product-image-upload-{{ product.id }}">Upload Images</label>
-                                <input id="product-image-upload-{{ product.id }}" type="file" name="image_file" accept="image/*" class="admin-image-input" multiple>
+                                <input id="product-image-upload-{{ product.id }}" type="file" name="image_file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" class="admin-image-input" multiple>
                                 <div class="image-preview-box"><span>No image selected</span></div>
                             </div>
                             <div class="form-row">

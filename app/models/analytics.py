@@ -29,6 +29,45 @@ def _ensure_table_columns(conn, table_name, required_columns):
 
 def init_product_analytics_tables():
     with closing(get_connection()) as conn:
+        if DB_TYPE in ('postgres', 'postgresql'):
+            conn.execute(
+                '''
+                CREATE TABLE IF NOT EXISTS product_views (
+                    id BIGSERIAL PRIMARY KEY,
+                    product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                    user_session_id VARCHAR(255),
+                    user_ip VARCHAR(255),
+                    user_agent TEXT,
+                    viewed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    source_page VARCHAR(255),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                '''
+            )
+            conn.execute(
+                '''
+                CREATE TABLE IF NOT EXISTS product_cart_events (
+                    id BIGSERIAL PRIMARY KEY,
+                    product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                    user_session_id VARCHAR(255),
+                    user_ip VARCHAR(255),
+                    quantity INTEGER NOT NULL DEFAULT 1,
+                    added_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    source_page VARCHAR(255),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                '''
+            )
+            for statement in (
+                'CREATE INDEX IF NOT EXISTS idx_product_views_identity_product ON product_views (user_session_id, user_ip, product_id)',
+                'CREATE INDEX IF NOT EXISTS idx_product_cart_events_identity_product ON product_cart_events (user_session_id, user_ip, product_id)',
+                'CREATE INDEX IF NOT EXISTS idx_product_views_viewed_at ON product_views (viewed_at)',
+                'CREATE INDEX IF NOT EXISTS idx_product_cart_events_added_at ON product_cart_events (added_at)',
+            ):
+                conn.execute(statement)
+            conn.commit()
+            return
+
         if DB_TYPE == 'mysql':
             conn.execute(
                 '''

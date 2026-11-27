@@ -1,16 +1,167 @@
 ﻿import json
+import io
 import os
 import re
 import sqlite3
+import warnings
 from contextlib import closing
 from urllib.parse import urlparse
 
 from flask import current_app, url_for
+from PIL import Image, UnidentifiedImageError
 from werkzeug.utils import secure_filename
 
 from app.utils import save_optimized_image
 
-from app.models.shared import DB_PATH, _slugify, get_connection
+from app.models.shared import DB_PATH, DB_TYPE, _slugify, get_connection
+
+
+MAX_PRODUCT_IMAGE_SIZE = 5 * 1024 * 1024
+MAX_PRODUCT_IMAGE_PIXELS = 20_000_000
+PRODUCT_IMAGE_MIME_TYPES = {
+    'JPEG': 'image/jpeg',
+    'PNG': 'image/png',
+    'WEBP': 'image/webp',
+}
+
+
+def init_product_image_storage():
+    if DB_TYPE in ('postgres', 'postgresql'):
+        schema = '''
+            CREATE TABLE IF NOT EXISTS product_images (
+                id BIGSERIAL PRIMARY KEY,
+                product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                filename VARCHAR(255) NOT NULL,
+                mime_type VARCHAR(100) NOT NULL,
+                file_size INTEGER NOT NULL,
+                data BYTEA NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        '''
+    elif DB_TYPE == 'mysql':
+        schema = '''
+            CREATE TABLE IF NOT EXISTS product_images (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                product_id INT NOT NULL,
+                filename VARCHAR(255) NOT NULL,
+                mime_type VARCHAR(100) NOT NULL,
+                file_size INTEGER NOT NULL,
+                data LONGBLOB NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+            ) ENGINE=InnoDB
+        '''
+    else:
+        schema = '''
+            CREATE TABLE IF NOT EXISTS product_images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                filename TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        '''
+
+    with closing(get_connection()) as conn:
+        conn.execute(schema)
+        if DB_TYPE != 'mysql':
+            conn.execute(
+                'CREATE INDEX IF NOT EXISTS idx_product_images_product_id ON product_images (product_id)'
+            )
+        conn.commit()
+
+
+def prepare_product_image_upload(image_file):
+    filename = secure_filename(image_file.filename or '')
+    extension = os.path.splitext(filename)[1].lower()
+    allowed_extensions = {
+        '.jpg': 'JPEG',
+        '.jpeg': 'JPEG',
+        '.png': 'PNG',
+        '.webp': 'WEBP',
+    }
+    if extension not in allowed_extensions:
+        raise ValueError('Upload a JPG, JPEG, PNG, or WEBP product image.')
+
+    stream = image_file.stream
+    stream.seek(0)
+    data = stream.read(MAX_PRODUCT_IMAGE_SIZE + 1)
+    stream.seek(0)
+    if not data:
+        raise ValueError('The selected image is empty.')
+    if len(data) > MAX_PRODUCT_IMAGE_SIZE:
+        raise ValueError('Each product image must be 5 MB or smaller.')
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            image = Image.open(io.BytesIO(data))
+            image_format = image.format
+            if image_format != allowed_extensions[extension]:
+                raise ValueError('The image file extension does not match its content.')
+            if image.width * image.height > MAX_PRODUCT_IMAGE_PIXELS:
+                raise ValueError('The image dimensions are too large.')
+            image.verify()
+            image = Image.open(io.BytesIO(data))
+            image.load()
+    except ValueError:
+        raise
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise ValueError('The selected file is not a valid supported image.') from exc
+
+    if not filename:
+        filename = f'product-image.{extension.lstrip(".")}'
+    mime_type = PRODUCT_IMAGE_MIME_TYPES[image_format]
+    return {
+        'filename': filename,
+        'mime_type': mime_type,
+        'file_size': len(data),
+        'data': data,
+    }
+
+
+def save_prepared_product_image(image_data, product_id, conn):
+    cursor = conn.execute(
+        'INSERT INTO product_images (product_id, filename, mime_type, file_size, data) VALUES (?, ?, ?, ?, ?)',
+        (
+            product_id,
+            image_data['filename'],
+            image_data['mime_type'],
+            image_data['file_size'],
+            image_data['data'],
+        ),
+    )
+    return f'/product-images/{cursor.lastrowid}'
+
+
+def get_product_image(image_id):
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            'SELECT filename, mime_type, file_size, data FROM product_images WHERE id = ?',
+            (image_id,),
+        ).fetchone()
+    return row
+
+
+def _get_product_image_urls(conn, product_ids):
+    if not product_ids:
+        return {}
+    placeholders = ','.join('?' for _ in product_ids)
+    rows = conn.execute(
+        f'SELECT id, product_id FROM product_images WHERE product_id IN ({placeholders}) ORDER BY id',
+        tuple(product_ids),
+    ).fetchall()
+    image_urls = {}
+    for row in rows:
+        image_urls.setdefault(row['product_id'], []).append(f'/product-images/{row["id"]}')
+    return image_urls
+
+
+def _product_image_urls(image_value, stored_image_urls):
+    urls = coerce_image_urls(image_value) + stored_image_urls
+    return coerce_image_urls(urls)
 
 
 def get_or_create_category(category_name, conn=None):
@@ -87,22 +238,11 @@ def coerce_image_urls(value):
 
 
 def save_image_file_for_product(image_file, product_id, image_index=None):
-    upload_folder = current_app.config['UPLOAD_FOLDER']
-    os.makedirs(upload_folder, exist_ok=True)
-    original_filename = secure_filename(image_file.filename)
-    # Always save uploads as JPEG to reduce size and standardize format
-    if image_index in (None, 0):
-        filename = f'{product_id}.jpg'
-    else:
-        filename = f'{product_id}-{image_index}.jpg'
-    image_path = os.path.join(upload_folder, filename)
-    # Ensure stream is at start
-    try:
-        image_file.stream.seek(0)
-    except Exception:
-        pass
-    save_optimized_image(image_file.stream, image_path, max_size=(800, 800), quality=80)
-    return url_for('static', filename=f'images/uploads/{filename}')
+    image_data = prepare_product_image_upload(image_file)
+    with closing(get_connection()) as conn:
+        image_url = save_prepared_product_image(image_data, product_id, conn)
+        conn.commit()
+    return image_url
 
 
 def save_image_file_for_hero(image_file, hero_name):
@@ -245,11 +385,11 @@ def get_all_products(page=None, per_page=20, randomize=False, category=None, pri
 
         if price_filter:
             if price_filter == 'under-1000':
-                filters.append('CAST(REPLACE(REPLACE(p.price, "PKR", ""), ",", "") AS REAL) < 1000')
+                filters.append("CAST(REPLACE(REPLACE(p.price, 'PKR', ''), ',', '') AS REAL) < 1000")
             elif price_filter == '1000-5000':
-                filters.append('CAST(REPLACE(REPLACE(p.price, "PKR", ""), ",", "") AS REAL) BETWEEN 1000 AND 5000')
+                filters.append("CAST(REPLACE(REPLACE(p.price, 'PKR', ''), ',', '') AS REAL) BETWEEN 1000 AND 5000")
             elif price_filter == 'above-5000':
-                filters.append('CAST(REPLACE(REPLACE(p.price, "PKR", ""), ",", "") AS REAL) > 5000')
+                filters.append("CAST(REPLACE(REPLACE(p.price, 'PKR', ''), ',', '') AS REAL) > 5000")
 
         if filters:
             query += ' WHERE ' + ' AND '.join(filters)
@@ -264,6 +404,7 @@ def get_all_products(page=None, per_page=20, randomize=False, category=None, pri
             params.extend([per_page, offset])
 
         rows = conn.execute(query, tuple(params)).fetchall()
+        stored_images = _get_product_image_urls(conn, [row['id'] for row in rows])
 
     return [
         {
@@ -271,8 +412,8 @@ def get_all_products(page=None, per_page=20, randomize=False, category=None, pri
             'name': row['name'],
             'price': row['price'],
             'currency': row['currency'],
-            'image': (coerce_image_urls(row['image']) or [''])[0],
-            'images': coerce_image_urls(row['image']),
+            'image': (_product_image_urls(row['image'], stored_images.get(row['id'], [])) or [''])[0],
+            'images': _product_image_urls(row['image'], stored_images.get(row['id'], [])),
             'category': row['category'] or 'General',
             'description': row['description'],
             'quantity': _coerce_quantity(row['quantity'], default=1),
@@ -298,11 +439,12 @@ def get_product(product_id):
             ''',
             (product_id,),
         ).fetchone()
+        stored_images = _get_product_image_urls(conn, [product_id])
 
     if row is None:
         return None
 
-    images = coerce_image_urls(row['image'])
+    images = _product_image_urls(row['image'], stored_images.get(product_id, []))
     sale_percent = _coerce_sale_percent(row['sale_percent'], default=0)
     sale_price = _compute_sale_price(row['price'], sale_percent)
 
@@ -378,6 +520,7 @@ def get_products_by_ids(product_ids):
             ''',
             tuple(product_ids),
         ).fetchall()
+        stored_images = _get_product_image_urls(conn, [row['id'] for row in rows])
 
     return {
         row['id']: {
@@ -385,8 +528,8 @@ def get_products_by_ids(product_ids):
             'name': row['name'],
             'price': row['price'],
             'currency': row['currency'],
-            'image': (coerce_image_urls(row['image']) or [''])[0],
-            'images': coerce_image_urls(row['image']),
+            'image': (_product_image_urls(row['image'], stored_images.get(row['id'], [])) or [''])[0],
+            'images': _product_image_urls(row['image'], stored_images.get(row['id'], [])),
             'category': row['category'] or 'General',
             'description': row['description'],
             'quantity': _coerce_quantity(row['quantity'], default=1),
@@ -421,6 +564,7 @@ def search_products(query, page=None, per_page=20):
             ''',
             (wildcard, wildcard, per_page, offset),
         ).fetchall()
+        stored_images = _get_product_image_urls(conn, [row['id'] for row in rows])
 
     return [
         {
@@ -428,8 +572,8 @@ def search_products(query, page=None, per_page=20):
             'name': row['name'],
             'price': row['price'],
             'currency': row['currency'],
-            'image': (coerce_image_urls(row['image']) or [''])[0],
-            'images': coerce_image_urls(row['image']),
+            'image': (_product_image_urls(row['image'], stored_images.get(row['id'], [])) or [''])[0],
+            'images': _product_image_urls(row['image'], stored_images.get(row['id'], [])),
             'category': row['category'] or 'General',
             'description': row['description'],
             'quantity': _coerce_quantity(row['quantity'], default=1),
@@ -449,7 +593,12 @@ def get_all_product_ids():
 
 __all__ = [
     'DB_PATH',
+    'MAX_PRODUCT_IMAGE_SIZE',
     'get_or_create_category',
+    'get_product_image',
+    'init_product_image_storage',
+    'prepare_product_image_upload',
+    'save_prepared_product_image',
     'save_image_file_for_product',
     'save_image_file_for_hero',
     'delete_uploaded_product_image',
