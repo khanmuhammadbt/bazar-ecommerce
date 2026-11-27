@@ -94,7 +94,8 @@ def create_app():
             },
         }
 
-    os.makedirs(upload_dir, exist_ok=True)
+    if os.environ.get('VERCEL') != '1':
+        os.makedirs(upload_dir, exist_ok=True)
 
     from app.models.admin import init_admin_db
     from app.models.analytics import init_product_analytics_tables

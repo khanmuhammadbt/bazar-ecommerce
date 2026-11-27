@@ -67,7 +67,8 @@ def ensure_env_defaults(env_path=None):
         if not existing_values.get(key)
     }
 
-    if missing:
+    # Vercel functions cannot persist generated defaults into the deployment root.
+    if missing and os.environ.get('VERCEL') != '1':
         env_path.parent.mkdir(parents=True, exist_ok=True)
         lines = []
         if env_path.exists():
