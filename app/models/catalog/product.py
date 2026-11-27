@@ -7,11 +7,9 @@ import warnings
 from contextlib import closing
 from urllib.parse import urlparse
 
-from flask import current_app, url_for
+from flask import current_app
 from PIL import Image, UnidentifiedImageError
 from werkzeug.utils import secure_filename
-
-from app.utils import save_optimized_image
 
 from app.models.shared import DB_PATH, DB_TYPE, _slugify, get_connection
 
@@ -73,7 +71,47 @@ def init_product_image_storage():
         conn.commit()
 
 
-def prepare_product_image_upload(image_file):
+def init_hero_image_storage():
+    if DB_TYPE in ('postgres', 'postgresql'):
+        schema = '''
+            CREATE TABLE IF NOT EXISTS hero_images (
+                id BIGSERIAL PRIMARY KEY,
+                filename VARCHAR(255) NOT NULL,
+                mime_type VARCHAR(100) NOT NULL,
+                file_size INTEGER NOT NULL,
+                data BYTEA NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        '''
+    elif DB_TYPE == 'mysql':
+        schema = '''
+            CREATE TABLE IF NOT EXISTS hero_images (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                filename VARCHAR(255) NOT NULL,
+                mime_type VARCHAR(100) NOT NULL,
+                file_size INTEGER NOT NULL,
+                data LONGBLOB NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB
+        '''
+    else:
+        schema = '''
+            CREATE TABLE IF NOT EXISTS hero_images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                filename TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        '''
+
+    with closing(get_connection()) as conn:
+        conn.execute(schema)
+        conn.commit()
+
+
+def prepare_product_image_upload(image_file, image_label='product image'):
     filename = secure_filename(image_file.filename or '')
     extension = os.path.splitext(filename)[1].lower()
     allowed_extensions = {
@@ -83,7 +121,7 @@ def prepare_product_image_upload(image_file):
         '.webp': 'WEBP',
     }
     if extension not in allowed_extensions:
-        raise ValueError('Upload a JPG, JPEG, PNG, or WEBP product image.')
+        raise ValueError(f'Upload a JPG, JPEG, PNG, or WEBP {image_label}.')
 
     stream = image_file.stream
     stream.seek(0)
@@ -92,7 +130,7 @@ def prepare_product_image_upload(image_file):
     if not data:
         raise ValueError('The selected image is empty.')
     if len(data) > MAX_PRODUCT_IMAGE_SIZE:
-        raise ValueError('Each product image must be 5 MB or smaller.')
+        raise ValueError(f'Each {image_label} must be 5 MB or smaller.')
 
     try:
         with warnings.catch_warnings():
@@ -140,6 +178,30 @@ def get_product_image(image_id):
     with closing(get_connection()) as conn:
         row = conn.execute(
             'SELECT filename, mime_type, file_size, data FROM product_images WHERE id = ?',
+            (image_id,),
+        ).fetchone()
+    return row
+
+
+def save_prepared_hero_image(image_data):
+    with closing(get_connection()) as conn:
+        cursor = conn.execute(
+            'INSERT INTO hero_images (filename, mime_type, file_size, data) VALUES (?, ?, ?, ?)',
+            (
+                image_data['filename'],
+                image_data['mime_type'],
+                image_data['file_size'],
+                image_data['data'],
+            ),
+        )
+        conn.commit()
+    return f'/hero-images/{cursor.lastrowid}'
+
+
+def get_hero_image(image_id):
+    with closing(get_connection()) as conn:
+        row = conn.execute(
+            'SELECT filename, mime_type, file_size, data FROM hero_images WHERE id = ?',
             (image_id,),
         ).fetchone()
     return row
@@ -246,18 +308,8 @@ def save_image_file_for_product(image_file, product_id, image_index=None):
 
 
 def save_image_file_for_hero(image_file, hero_name):
-    upload_folder = current_app.config['UPLOAD_FOLDER']
-    os.makedirs(upload_folder, exist_ok=True)
-    original_filename = secure_filename(image_file.filename)
-    slug = _slugify(hero_name or 'hero')
-    filename = f'hero-{slug}.jpg'
-    image_path = os.path.join(upload_folder, filename)
-    try:
-        image_file.stream.seek(0)
-    except Exception:
-        pass
-    save_optimized_image(image_file.stream, image_path, max_size=(800, 800), quality=80)
-    return url_for('static', filename=f'images/uploads/{filename}')
+    image_data = prepare_product_image_upload(image_file, image_label='Hero image')
+    return save_prepared_hero_image(image_data)
 
 
 def delete_uploaded_product_image(image_url):
@@ -595,7 +647,9 @@ __all__ = [
     'DB_PATH',
     'MAX_PRODUCT_IMAGE_SIZE',
     'get_or_create_category',
+    'get_hero_image',
     'get_product_image',
+    'init_hero_image_storage',
     'init_product_image_storage',
     'prepare_product_image_upload',
     'save_prepared_product_image',

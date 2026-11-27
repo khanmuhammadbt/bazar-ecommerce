@@ -24,6 +24,24 @@ class PostgresCompatTests(unittest.TestCase):
         )
         self.assertEqual(cursor.lastrowid, 42)
 
+    def test_hero_image_insert_returns_generated_id(self):
+        raw_connection = Mock()
+        raw_cursor = Mock()
+        raw_cursor.fetchone.return_value = {'id': 42}
+        raw_connection.execute.return_value = raw_cursor
+        connection = CompatConnection(raw_connection, 'postgres')
+
+        cursor = connection.execute(
+            'INSERT INTO hero_images (filename, data) VALUES (?, ?)',
+            ('hero.png', b'image-bytes'),
+        )
+
+        raw_connection.execute.assert_called_once_with(
+            'INSERT INTO hero_images (filename, data) VALUES (%s, %s) RETURNING id',
+            ('hero.png', b'image-bytes'),
+        )
+        self.assertEqual(cursor.lastrowid, 42)
+
     def test_ignore_insert_uses_postgres_conflict_syntax(self):
         raw_connection = Mock()
         raw_cursor = Mock()

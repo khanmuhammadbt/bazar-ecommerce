@@ -1,4 +1,7 @@
-﻿from flask import Blueprint, Response, flash, redirect, render_template, request, session, url_for, jsonify
+import hashlib
+import io
+
+from flask import Blueprint, Response, abort, flash, redirect, render_template, request, send_file, session, url_for, jsonify
 
 from app.models.admin import (
     get_homepage_filters,
@@ -6,11 +9,31 @@ from app.models.admin import (
     get_homepage_hero_slides,
     get_homepage_trust_badges,
 )
-from app.models.catalog import get_all_categories, get_all_product_ids, get_all_products, search_products
+from app.models.catalog import get_all_categories, get_all_product_ids, get_all_products, get_hero_image, search_products
 from app.models.order import get_all_offers, initialize_cart
 from app.models.shared import get_connection
 
 main_home_bp = Blueprint('main_home_bp', __name__)
+
+
+@main_home_bp.route('/hero-images/<int:image_id>')
+def hero_image(image_id):
+    image = get_hero_image(image_id)
+    if image is None:
+        abort(404)
+
+    image_data = bytes(image['data'])
+    response = send_file(
+        io.BytesIO(image_data),
+        mimetype=image['mime_type'],
+        as_attachment=False,
+        download_name=image['filename'],
+        conditional=True,
+        etag=hashlib.sha256(image_data).hexdigest(),
+        max_age=86400,
+    )
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
 
 
 @main_home_bp.context_processor

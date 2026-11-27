@@ -181,6 +181,66 @@ class AdminPanelTests(unittest.TestCase):
         self.assertEqual(detail_response.status_code, 200)
         self.assertIn(product['image'], detail_response.get_data(as_text=True))
 
+    def test_admin_hero_image_update_is_stored_in_database_and_served(self):
+        self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
+        image_buffer = io.BytesIO()
+        Image.new('RGB', (3, 2), color=(60, 40, 20)).save(image_buffer, format='PNG')
+        image_bytes = image_buffer.getvalue()
+        image_buffer.seek(0)
+        slide = admin_models.get_homepage_hero_slides()[0]
+
+        response = self.client.post(f"/admin/hero/{slide['id']}/update", data={
+            'eyebrow': slide['eyebrow'],
+            'headline': slide['headline'],
+            'description': slide['description'],
+            'category': slide['category'],
+            'image': slide['image'],
+            'image_file': (image_buffer, 'hero-upload.png'),
+        }, content_type='multipart/form-data')
+
+        self.assertEqual(response.status_code, 302)
+        updated_slide = next(
+            item for item in admin_models.get_homepage_hero_slides()
+            if item['id'] == slide['id']
+        )
+        self.assertEqual(updated_slide['image'], '/hero-images/1')
+        with closing(shared_models.get_connection()) as conn:
+            stored_image = conn.execute(
+                'SELECT filename, mime_type, file_size, data FROM hero_images WHERE id = ?',
+                (1,),
+            ).fetchone()
+        self.assertEqual(stored_image['filename'], 'hero-upload.png')
+        self.assertEqual(stored_image['mime_type'], 'image/png')
+        self.assertEqual(stored_image['file_size'], len(image_bytes))
+        self.assertEqual(bytes(stored_image['data']), image_bytes)
+
+        image_response = self.client.get(updated_slide['image'])
+        self.assertEqual(image_response.status_code, 200)
+        self.assertEqual(image_response.mimetype, 'image/png')
+        self.assertEqual(image_response.data, image_bytes)
+        self.assertEqual(image_response.headers['X-Content-Type-Options'], 'nosniff')
+
+    def test_admin_hero_image_update_rejects_invalid_image_without_changing_url(self):
+        self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
+        slide = admin_models.get_homepage_hero_slides()[0]
+
+        response = self.client.post(f"/admin/hero/{slide['id']}/update", data={
+            'eyebrow': slide['eyebrow'],
+            'headline': slide['headline'],
+            'description': slide['description'],
+            'category': slide['category'],
+            'image': slide['image'],
+            'image_file': (io.BytesIO(b'not an image'), 'invalid.png'),
+        }, content_type='multipart/form-data', follow_redirects=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('not a valid supported image', response.get_data(as_text=True))
+        updated_slide = next(
+            item for item in admin_models.get_homepage_hero_slides()
+            if item['id'] == slide['id']
+        )
+        self.assertEqual(updated_slide['image'], slide['image'])
+
     def test_admin_product_image_rejects_file_with_mismatched_content(self):
         self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
 

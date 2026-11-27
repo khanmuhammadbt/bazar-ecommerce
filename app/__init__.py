@@ -99,7 +99,7 @@ def create_app():
 
     from app.models.admin import init_admin_db
     from app.models.analytics import init_product_analytics_tables
-    from app.models.catalog import init_product_image_storage
+    from app.models.catalog import init_hero_image_storage, init_product_image_storage
     from app.routes.admin import register_admin_routes
     from app.routes.main import register_main_routes
     from app.routes.products import register_products_routes
@@ -107,6 +107,7 @@ def create_app():
     init_admin_db()
     init_product_analytics_tables()
     init_product_image_storage()
+    init_hero_image_storage()
     register_main_routes(app)
     register_admin_routes(app)
     register_products_routes(app)

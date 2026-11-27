@@ -62,7 +62,7 @@ class CompatConnection:
             returns_id = False
             if normalized.upper().startswith('INSERT INTO') and 'RETURNING' not in normalized.upper():
                 match = re.match(r'INSERT INTO\s+([a-zA-Z_][a-zA-Z0-9_]*)', normalized, re.IGNORECASE)
-                returns_id = bool(match and match.group(1).lower() in {'categories', 'products', 'customers', 'orders', 'product_images'})
+                returns_id = bool(match and match.group(1).lower() in {'categories', 'products', 'customers', 'orders', 'product_images', 'hero_images'})
                 if returns_id:
                     normalized += ' RETURNING id'
             if ignore_insert and 'ON CONFLICT' not in normalized.upper():

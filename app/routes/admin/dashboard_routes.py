@@ -321,7 +321,11 @@ def admin_update_hero():
     image_file = request.files.get('image_file')
 
     if image_file and image_file.filename:
-        image_url = save_image_file_for_hero(image_file, headline or eyebrow or 'hero')
+        try:
+            image_url = save_image_file_for_hero(image_file, headline or eyebrow or 'hero')
+        except ValueError as exc:
+            flash(str(exc), 'error')
+            return redirect(url_for('admin_dashboard_bp.admin_dashboard', _anchor='hero-section'))
 
     if not image_url:
         image_url = get_homepage_hero()['image']
@@ -344,7 +348,11 @@ def admin_add_hero_slide():
     image_file = request.files.get('image_file')
 
     if image_file and image_file.filename:
-        image_url = save_image_file_for_hero(image_file, f"slide-new-{headline or eyebrow or 'hero'}")
+        try:
+            image_url = save_image_file_for_hero(image_file, f"slide-new-{headline or eyebrow or 'hero'}")
+        except ValueError as exc:
+            flash(str(exc), 'error')
+            return redirect(url_for('admin_dashboard_bp.admin_dashboard', _anchor='hero-section'))
 
     existing_slides = get_homepage_hero_slides()
     next_id = max((item['id'] for item in existing_slides), default=0) + 1
@@ -372,7 +380,11 @@ def admin_update_hero_slide(slide_id):
     image_file = request.files.get('image_file')
 
     if image_file and image_file.filename:
-        image_url = save_image_file_for_hero(image_file, f"slide-{slide_id}-{headline or eyebrow or 'hero'}")
+        try:
+            image_url = save_image_file_for_hero(image_file, f"slide-{slide_id}-{headline or eyebrow or 'hero'}")
+        except ValueError as exc:
+            flash(str(exc), 'error')
+            return redirect(url_for('admin_dashboard_bp.admin_dashboard', _anchor='hero-section'))
 
     if not image_url:
         slide = next((item for item in get_homepage_hero_slides() if item['id'] == slide_id), None)
