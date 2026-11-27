@@ -181,6 +181,61 @@ class AdminPanelTests(unittest.TestCase):
         self.assertEqual(detail_response.status_code, 200)
         self.assertIn(product['image'], detail_response.get_data(as_text=True))
 
+    def test_admin_product_image_update_is_visible_on_public_listing_and_detail(self):
+        self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
+        original_buffer = io.BytesIO()
+        Image.new('RGB', (3, 2), color=(20, 40, 60)).save(original_buffer, format='PNG')
+        original_buffer.seek(0)
+        self.client.post('/admin/products', data={
+            'name': 'Updated Image Product',
+            'price': '1500',
+            'currency': 'PKR',
+            'category': 'Electronics',
+            'image_file': (original_buffer, 'original.png'),
+        }, content_type='multipart/form-data')
+        product = catalog_models.get_all_products()[0]
+
+        updated_buffer = io.BytesIO()
+        Image.new('RGB', (3, 2), color=(60, 40, 20)).save(updated_buffer, format='PNG')
+        updated_image_bytes = updated_buffer.getvalue()
+        updated_buffer.seek(0)
+        update_response = self.client.post(
+            f'/admin/products/{product["id"]}/update',
+            data={
+                'name': product['name'],
+                'price': product['price'],
+                'currency': product['currency'],
+                'category': product['category'],
+                'quantity': str(product['quantity']),
+                'sale_percent': str(product['sale_percent']),
+                'image': product['image'],
+                'image_file': (updated_buffer, 'updated.png'),
+            },
+            content_type='multipart/form-data',
+        )
+        self.assertEqual(update_response.status_code, 302)
+
+        updated_product = catalog_models.get_product(product['id'])
+        self.assertEqual(len(updated_product['images']), 2)
+        updated_image_url = updated_product['images'][0]
+        self.assertEqual(updated_product['image'], updated_image_url)
+        self.assertEqual(catalog_models.get_all_products()[0]['image'], updated_image_url)
+
+        image_response = self.client.get(updated_image_url)
+        self.assertEqual(image_response.status_code, 200)
+        self.assertEqual(image_response.mimetype, 'image/png')
+        self.assertEqual(image_response.data, updated_image_bytes)
+
+        listing_response = self.client.get('/shop')
+        self.assertEqual(listing_response.status_code, 200)
+        self.assertIn(f'<img src="{updated_image_url}"', listing_response.get_data(as_text=True))
+        listing_api_response = self.client.get('/load-more-products')
+        self.assertEqual(listing_api_response.status_code, 200)
+        self.assertIn(f'<img src="{updated_image_url}"', listing_api_response.get_json()['html'])
+        detail_response = self.client.get(f'/product/{product["id"]}')
+        self.assertEqual(detail_response.status_code, 200)
+        self.assertIn(f'<img src="{updated_image_url}"', detail_response.get_data(as_text=True))
+
     def test_admin_hero_image_update_is_stored_in_database_and_served(self):
         self.client.post('/admin/login', data={'username': 'admin', 'password': TEST_ADMIN_PASSWORD})
         image_buffer = io.BytesIO()

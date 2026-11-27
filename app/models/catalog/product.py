@@ -212,7 +212,7 @@ def _get_product_image_urls(conn, product_ids):
         return {}
     placeholders = ','.join('?' for _ in product_ids)
     rows = conn.execute(
-        f'SELECT id, product_id FROM product_images WHERE product_id IN ({placeholders}) ORDER BY id',
+        f'SELECT id, product_id FROM product_images WHERE product_id IN ({placeholders}) ORDER BY id DESC',
         tuple(product_ids),
     ).fetchall()
     image_urls = {}
@@ -222,7 +222,7 @@ def _get_product_image_urls(conn, product_ids):
 
 
 def _product_image_urls(image_value, stored_image_urls):
-    urls = coerce_image_urls(image_value) + stored_image_urls
+    urls = stored_image_urls + coerce_image_urls(image_value)
     return coerce_image_urls(urls)
 
 
